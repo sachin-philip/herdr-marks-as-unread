@@ -2,3 +2,5 @@ __pycache__/
 *.py[cod]
 .DS_Store
 *.log
+gpui-kit.d.ts
+jsconfig.json

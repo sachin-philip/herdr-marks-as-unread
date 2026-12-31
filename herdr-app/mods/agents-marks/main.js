@@ -1,22 +1,11 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
-// A viewed done agent stays in Done until left.
-//
-// Marks as unread (cloned from the shipped `agents` mod): an agent carries a red
-// `unread` badge while its terminal has the label `herdr.mark=unread`. The badge is
-// display-only metadata, set with `hc label`, so every Herdr client sees it. Marking
-// the agent you are viewing keeps it until you leave and return; focusing a marked
-// agent clears it. Toggle with the key bound to `agents-marks.toggle` (cmd-shift-m in
-// the herdr-marks layout) or the row's hover button.
+// Unread marks: this is a copy of Herdr's agents mod (0.1.21), for layouts of the earlier look.
+// Unread marks: the lines that say `marks` or `marked` are the only changes to Herdr's file.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, nextCommand, notify } from "herdr";
-
-// The core label that carries a mark, and the word the badge shows.
-const MARK_LABEL = "herdr.mark";
-const MARK = "unread";
-// Which terminals carry a mark: address -> true.
-const marksOf = (all) => new Map(all.filter((t) => t.state === "live" && t.labels?.[MARK_LABEL]).map((t) => [t.address, true]));
+import { Marks, marksOf } from "./marks.js";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -39,7 +28,11 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+// Drops what an agent puts before its title: a status glyph or spinner and the separator
+// after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking "[ ! ] " / "[ . ] " mark.
+// Stops at an opening bracket or quote, so a title that starts with one ("[web] login") keeps it,
+// and at an emoji ("🔴 login", "❤️ deploy"), except for known status marks.
+const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
 
 function leadPanes(all) {
   const leads = new Map();
@@ -55,14 +48,18 @@ function leadPanes(all) {
 function title(tab, l) {
   const prog = l?.program?.name;
   const live = clean(l?.title);
-  const telling = live && live !== prog && !/^[~/]|^[A-Za-z]:\\/.test(live) && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
+  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+  const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
   return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
+// A kept sub-agent (one with a pane) is in agents() too: it keeps its own status, done included.
 const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
+  if (listed.has(k.address)) return listed.get(k.address);
+  const s = k.status;
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
 const SORTS = [
@@ -92,52 +89,15 @@ export default class Agents extends View {
     if (props()?.sortMenu) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
-    this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
-    this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
+    try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
+    if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    try { this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]"); } catch { this.pendingPins = []; }
+    if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
-    // Marks: the agent that had focus at the last render (undefined before the first),
-    // and the addresses whose label write is in flight, so one focus clears once.
-    this.prevFocused = undefined;
-    this.markWrites = new Set();
+    this.marks = new Marks();
+    this.marks.listen(cx);
     cx.timer.every(30000, (cx) => cx.notify());
-    cx.spawn(async (cx) => {
-      for (;;) {
-        const command = await nextCommand();
-        if (command === "toggle") this.toggleMark(focused()?.terminal ?? focused()?.agent);
-        cx.notify();
-      }
-    });
-  }
-
-  // Sets or clears the mark label on a terminal; the badge follows core's echo.
-  setMark(address, on) {
-    if (this.markWrites.has(address)) return;
-    this.markWrites.add(address);
-    hc(["label", address, `${MARK_LABEL}=${on ? MARK : ""}`])
-      .then((r) => {
-        if (r.code !== 0) notify({ title: "Could not change the mark", body: r.stderr.trim() || `hc exited ${r.code}`, level: "error" });
-      })
-      .catch((e) => notify({ title: "Could not change the mark", body: String(e), level: "error" }))
-      .finally(() => this.markWrites.delete(address));
-  }
-
-  // The key: mark or unmark the focused agent. Only agents are listed, so only they can carry a visible mark.
-  toggleMark(address) {
-    if (!address || !agents().some((a) => a.address === address)) {
-      notify({ title: "No agent to mark", body: "Focus an agent and press the shortcut again.", level: "warning", timeout: 3000 });
-      return;
-    }
-    const marked = marksOf(terminals()).has(address);
-    this.setMark(address, !marked);
-  }
-
-  // Arriving at a marked agent clears its mark. Marking the one in view keeps it
-  // until you leave and come back; a (re)load adopts the current focus as seen.
-  clearOnFocus(list, marks) {
-    const cur = list.find((a) => a.focused)?.address;
-    if (this.prevFocused !== undefined && cur && cur !== this.prevFocused && marks.has(cur)) this.setMark(cur, false);
-    this.prevFocused = cur ?? null;
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -181,18 +141,8 @@ export default class Agents extends View {
     return this.changed[a.address]?.at ?? 0;
   }
 
-  // Looking at a done agent makes it idle; it stays with Done until you leave
-  // it rather than drop away under you. Any other change moves it at once.
-  hold(list) {
-    const cur = list.find((a) => a.focused);
-    const same = cur && cur.address === this.held?.address;
-    // Arriving, or any change but done turning idle, sets what it was.
-    if (!same || cur.status !== "idle") this.held = cur ? { address: cur.address, rank: RANK[cur.status] ?? 0 } : null;
-  }
-
   rank(a) {
-    const sawDone = a.address === this.held?.address && this.held.rank === RANK.done && a.status === "idle";
-    return sawDone ? RANK.done : RANK[a.status] ?? 0;
+    return RANK[a.status] ?? 0;
   }
 
   sortMenu(t) {
@@ -254,7 +204,7 @@ export default class Agents extends View {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
-      .on_click(() => this.peek(k.address))
+      .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
@@ -283,14 +233,21 @@ export default class Agents extends View {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
-    const marks = marksOf(all);
-    this.clearOnFocus(list, marks);
+    const marked = marksOf(all);
+    this.marks.seen(list, marked);
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
-    this.hold(list);
+    // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
+    // it, it gets no row of its own, unless it's pinned.
+    const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+    list = list.filter((a) => a.pinned || !nested.has(a.address));
+    const tabCounts = new Map();
+    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
+    // A helper's done is its own row's news: it doesn't pull a working parent out of Working.
+    const kidRank = (k) => { const s = kidStatus(k, this.listed); return RANK[s === "done" ? "idle" : s] ?? 0; };
+    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     const pinned = list.filter((a) => a.pinned);
@@ -336,8 +293,12 @@ export default class Agents extends View {
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
-    const tabLabels = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, title(tab, leads.get(tab.id))]));
-    const labels = new Map(list.map(a => [a.address, tabLabels.get(a.tab) ?? (a.title || a.program?.name || "")]));
+    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const labels = new Map(list.map(a => {
+      const tab = tabs.get(a.tab);
+      const many = tabCounts.get(a.tab) > 1;
+      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
+    }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
     const seen = {};
@@ -355,18 +316,22 @@ export default class Agents extends View {
         return h_flex()
           .id(`ag-${a.address}`)
           .h(26)
-          .px(8)
+          .mx(6)
+          .px(2)
+          .rounded(6)
           .flex_none()
           .items_center()
           .gap(4)
+          .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(marks.has(a.address) ? t.ansi1 : t.muted).child(String(i + 1)))
+          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(marked.has(a.address) ? t.ansi1 : a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
+      const isMarked = marked.has(a.address);
       const pin = div()
         .id(`pin-${a.address}`)
         .flex_none()
@@ -384,44 +349,6 @@ export default class Agents extends View {
           cx.notify();
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
-      const isMarked = marks.has(a.address);
-      // The red unread badge; clicking it clears the mark.
-      const badge = div()
-        .id(`mark-${a.address}`)
-        .flex_none()
-        .px(5)
-        .h(16)
-        .rounded(4)
-        .bg(t.ansi1 + "26")
-        .text_size(10)
-        .font_semibold()
-        .text_color(t.ansi1)
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .tooltip("Clear the unread mark")
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          this.setMark(a.address, false);
-          cx.notify();
-        })
-        .child(MARK);
-      // Hover: mark an unmarked agent as unread.
-      const mark = div()
-        .id(`mark-on-${a.address}`)
-        .flex_none()
-        .p(2)
-        .rounded(4)
-        .text_color(t.dim)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.ansi1))
-        .tooltip("Mark as unread")
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          this.setMark(a.address, true);
-          cx.notify();
-        })
-        .child(svg("mods/workspace-chrome/square.svg").size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
@@ -452,10 +379,10 @@ export default class Agents extends View {
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`)))
-          .when(isMarked, el => el.child(badge)))
+          .when(isMarked, el => el.child(this.marks.badge(t, a))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
-        .when(this.hovered === a.address && !isMarked, el => el.child(mark))
+        .when(this.hovered === a.address && !isMarked, el => el.child(this.marks.button(t, a)))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a, byPriority && !isPinned));

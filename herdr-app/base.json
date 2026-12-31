@@ -1,0 +1,20 @@
+{
+  "sheet-side-marks": {
+    "from": "sheet-side",
+    "version": "0.1.21",
+    "files": {
+      "agents.js": "dca612faf3334d25",
+      "main.js": "b62303e11218dd65",
+      "menus.js": "9af45b03ea5c8481",
+      "sidebar.js": "a5d7ad9dd3fc0dcb",
+      "spaces.js": "091f9f0a0aa4248f"
+    }
+  },
+  "agents-marks": {
+    "from": "agents",
+    "version": "0.1.21",
+    "files": {
+      "main.js": "ba9aedf9a3c6f518"
+    }
+  }
+}

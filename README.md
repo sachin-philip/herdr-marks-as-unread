@@ -41,17 +41,27 @@ Add the Herdr mod from https://github.com/sachin-philip/herdr-marks-as-unread,
 folder herdr-app. Follow its RECIPE.md.
 ```
 
-Or by hand: copy `herdr-app/mods/agents-marks/` into `~/.config/herdr-app/mods/`,
-clone your layout with `herdr-app do layout.clone '{"name":"main","as":"herdr-marks"}'`,
-change its `"mod": "agents"` to `"mod": "agents-marks"`, and add
-`"layout:herdr-marks": { "cmd-shift-m": "agents-marks.toggle" }` to `keys.json`.
+Or yourself, with Node.js 18+:
+
+```sh
+git clone https://github.com/sachin-philip/herdr-marks-as-unread
+node herdr-marks-as-unread/herdr-app/install.mjs
+```
+
+The installer puts the marks into the layout you show. A layout of your own is
+changed in place, with a backup beside it; Herdr's `main` is copied as
+`herdr-marks` first. It changes one block, the agents list, and stops with an
+error if the layout has none. `--uninstall` puts everything back.
 
 Press **Cmd+Shift+M** to mark the focused agent, or hover its row and click the
 square icon. Click the badge, or focus the agent, to clear it. From a shell,
 `hc label t4 herdr.mark=unread` sets a mark and `hc label t4 herdr.mark=` clears it.
 
-The mod is a clone of Herdr's Agents sidebar and does not follow Herdr's later
-changes to it. Everything else: [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
+Tried on Herdr app 0.1.21, in its main layout and next to
+[Asks](https://github.com/sachin-philip/herdr-agent-ask). The mod is a copy of
+Herdr's sidebar and does not follow Herdr's later changes to it; after a Herdr
+update, `node herdr-app/base.mjs` says whether the copy is behind. Everything
+else, and the steps by hand: [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
 
 ## License
 
